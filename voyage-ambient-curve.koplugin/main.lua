@@ -814,7 +814,7 @@ end
 
 function AmbientCurve:addToMainMenu(menu_items)
     menu_items.voyageambientcurve = {
-        text = _("Voyage ambient light"),
+        text = _("Voyage KOReader Auto Frontlight"),
         sorting_hint = "setting",
         checked_func = function() return self.enabled end,
         sub_item_table = {

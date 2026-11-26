@@ -1,4 +1,4 @@
-# Voyage ambient light controller
+# Voyage KOReader Auto Frontlight
 
 A KOReader user plugin for Kindle Voyage. It assigns three configurable frontlight levels to:
 
@@ -11,7 +11,7 @@ A KOReader user plugin for Kindle Voyage. It assigns three configurable frontlig
 1. Exit KOReader and connect the Kindle over USB.
 2. Copy the whole `voyage-ambient-curve.koplugin` folder into `koreader/plugins/` on the Kindle.
 3. Safely eject the Kindle, start KOReader, and open a book.
-4. Open a book, tap the top menu's **Settings** tab, then choose **Voyage ambient light**. Set the three levels and choose **Enable controller**.
+4. Open a book, tap the top menu's **Settings** tab, then choose **Voyage KOReader Auto Frontlight**. Set the three levels and choose **Enable controller**.
 
 The controller reads the Voyage `alsLux` sensor value. It is a raw device reading, not a lux value. Default boundaries are: enter near-dark below 2 and leave it above 10; enter bright outdoors above 80 and return to indoor below 50. The 2–10 and 50–80 intervals are hysteresis buffers: the current mode and frontlight level stay unchanged inside them. If KOReader starts while the sensor is in a buffer and there is no previous mode, it holds the current frontlight level until the sensor enters a stable band. All four boundaries can be changed in the plugin menu; they must stay ordered as dark entry < dark exit < indoor upper boundary < bright entry. It checks the sensor twice per second and waits for two consecutive readings in a new stable band before switching. **Check current environment** shows the reading, active mode, and boundaries.
 
