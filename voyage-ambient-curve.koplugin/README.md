@@ -6,6 +6,8 @@ A KOReader user plugin for Kindle Voyage. It assigns three configurable frontlig
 - indoor lighting (default level 12)
 - near-dark conditions (default level 6)
 
+Automatic KOReader night mode is enabled by default: it turns on in near-dark conditions and turns off indoors or outdoors. You can change this under **Settings → Voyage KOReader Auto Frontlight → Automatic KOReader night mode**. The hysteresis buffers keep the current night-mode state, and the previous state is restored when the option or controller is disabled.
+
 ## Install
 
 1. Exit KOReader and connect the Kindle over USB.

@@ -9,6 +9,7 @@ end
 local InfoMessage = require("ui/widget/infomessage")
 local SpinWidget = require("ui/widget/spinwidget")
 local UIManager = require("ui/uimanager")
+local Event = require("ui/event")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local Notification = require("ui/widget/notification")
 local logger = require("logger")
@@ -19,6 +20,8 @@ local Powerd = Device:getPowerDevice()
 local SERVICE = "com.lab126.powerd"
 local ENABLED_KEY = "voyage_ambient_curve_enabled"
 local SAVED_AUTO_KEY = "voyage_ambient_curve_saved_native_auto"
+local AUTO_NIGHT_MODE_KEY = "voyage_ambient_curve_auto_night_mode"
+local SAVED_NIGHT_MODE_KEY = "voyage_ambient_curve_saved_night_mode"
 local OUTDOOR_LEVEL_KEY = "voyage_ambient_curve_outdoor_level"
 local INDOOR_LEVEL_KEY = "voyage_ambient_curve_indoor_level"
 local NIGHT_LEVEL_KEY = "voyage_ambient_curve_night_level"
@@ -94,8 +97,11 @@ local AmbientCurve = WidgetContainer:extend{
 
 function AmbientCurve:init()
     self.enabled = G_reader_settings:isTrue(ENABLED_KEY)
+    self.auto_night_mode = G_reader_settings:readSetting(AUTO_NIGHT_MODE_KEY)
+    if self.auto_night_mode == nil then self.auto_night_mode = true end
     self.manual_override = manual_override_for_session
     self.saved_native_auto = G_reader_settings:readSetting(SAVED_AUTO_KEY)
+    self.saved_night_mode = G_reader_settings:readSetting(SAVED_NIGHT_MODE_KEY)
 
     local config_version = G_reader_settings:readSetting(CONFIG_VERSION_KEY) or 0
     if config_version < CONFIG_VERSION then
@@ -156,6 +162,7 @@ function AmbientCurve:init()
     self.override_bypass_depth = 0
     self.override_hooks_active = false
     self.intensity_overrides_installed = false
+    self.night_mode_warning_logged = false
     self.powerd_originals = nil
     self.powerd_raw_originals = nil
     self.powerd_hooks = nil
@@ -165,6 +172,11 @@ function AmbientCurve:init()
     self.device_listener_hooks = nil
 
     self.ui.menu:registerToMainMenu(self)
+
+    -- Recover a saved night-mode state if automation was disabled or interrupted.
+    if (not self.enabled or not self.auto_night_mode) and self.saved_night_mode ~= nil then
+        self:_restoreSavedNightMode()
+    end
 
     if self.enabled then
         self:_resumeSavedMode()
@@ -189,6 +201,85 @@ end
 function AmbientCurve:_clearSavedNativeAuto()
     self.saved_native_auto = nil
     G_reader_settings:delSetting(SAVED_AUTO_KEY)
+end
+
+function AmbientCurve:_saveSavedNightMode(value)
+    self.saved_night_mode = value
+    G_reader_settings:saveSetting(SAVED_NIGHT_MODE_KEY, value)
+end
+
+function AmbientCurve:_captureNightModeBaseline()
+    if type(self.saved_night_mode) == "boolean" then return end
+    self:_saveSavedNightMode(G_reader_settings:isTrue("night_mode"))
+    G_reader_settings:flush()
+end
+
+function AmbientCurve:_setNightMode(enabled)
+    enabled = enabled == true
+    if G_reader_settings:isTrue("night_mode") == enabled then
+        self.night_mode_warning_logged = false
+        return true
+    end
+
+    local event_ok = pcall(function()
+        UIManager:broadcastEvent(Event:new("SetNightMode", enabled))
+    end)
+    local applied = event_ok and G_reader_settings:isTrue("night_mode") == enabled
+    if applied then self.night_mode_warning_logged = false end
+    return applied
+end
+
+function AmbientCurve:_warnNightModeFailure(message)
+    if self.night_mode_warning_logged then return end
+    self.night_mode_warning_logged = true
+    logger.warn(message)
+end
+
+function AmbientCurve:_restoreSavedNightMode()
+    if type(self.saved_night_mode) ~= "boolean" then return true end
+
+    local restored = self:_setNightMode(self.saved_night_mode)
+    if restored then
+        self.saved_night_mode = nil
+        G_reader_settings:delSetting(SAVED_NIGHT_MODE_KEY)
+        G_reader_settings:flush()
+    else
+        self:_warnNightModeFailure("Voyage ambient controller: could not restore KOReader night mode")
+    end
+    return restored
+end
+
+function AmbientCurve:_applyNightModeForMode(mode)
+    if not self.enabled or not self.auto_night_mode or mode == nil then return true end
+
+    self:_captureNightModeBaseline()
+    local desired = mode == MODE_NIGHT
+    if self:_setNightMode(desired) then return true end
+
+    self:_warnNightModeFailure("Voyage ambient controller: could not set KOReader night mode")
+    return false
+end
+
+function AmbientCurve:_setAutoNightMode(enabled, touchmenu_instance)
+    enabled = enabled == true
+    if self.auto_night_mode == enabled then return end
+
+    self.auto_night_mode = enabled
+    G_reader_settings:saveSetting(AUTO_NIGHT_MODE_KEY, enabled)
+    G_reader_settings:flush()
+
+    if enabled then
+        if self.enabled then
+            self:_captureNightModeBaseline()
+            if self.mode ~= nil then
+                self:_applyNightModeForMode(self.mode)
+            end
+        end
+    elseif not self:_restoreSavedNightMode() then
+        self:_notify(_("Auto night mode is off, but KOReader night mode could not be restored yet."))
+    end
+
+    if touchmenu_instance then touchmenu_instance:updateItems() end
 end
 
 function AmbientCurve:_notify(text)
@@ -407,6 +498,10 @@ function AmbientCurve:_resumeSavedMode()
         return
     end
 
+    if self.auto_night_mode then
+        self:_captureNightModeBaseline()
+    end
+
     if self.manual_override then
         return
     end
@@ -434,6 +529,7 @@ function AmbientCurve:_deactivateAfterFailure()
     end
     self.enabled = false
     G_reader_settings:saveSetting(ENABLED_KEY, false)
+    self:_restoreSavedNightMode()
     if restored then
         self:_clearSavedNativeAuto()
     end
@@ -456,6 +552,10 @@ function AmbientCurve:enable()
         return false
     end
 
+    if self.auto_night_mode then
+        self:_captureNightModeBaseline()
+    end
+
     -- Save and flush before changing powerd so a KOReader crash can recover the old state.
     self:_saveSavedNativeAuto(original_auto)
     self.enabled = true
@@ -468,6 +568,7 @@ function AmbientCurve:enable()
         if writePowerdInt("flAuto", original_auto) then
             self:_clearSavedNativeAuto()
         end
+        self:_restoreSavedNightMode()
         self:_persist()
         self:_notify(_("Kindle native auto brightness could not be disabled; controller was not enabled."))
         return false
@@ -484,7 +585,7 @@ function AmbientCurve:enable()
 end
 
 function AmbientCurve:disable()
-    if not self.enabled and self.saved_native_auto == nil then return true end
+    if not self.enabled and self.saved_native_auto == nil and self.saved_night_mode == nil then return true end
 
     UIManager:unschedule(self.poll)
     self:_stopRamp()
@@ -500,17 +601,20 @@ function AmbientCurve:disable()
 
     self.enabled = false
     G_reader_settings:saveSetting(ENABLED_KEY, false)
+    local night_restored = self:_restoreSavedNightMode()
     if restored then
         self:_clearSavedNativeAuto()
     end
     self:_persist()
 
-    if restored then
-        self:_notify(_("Voyage ambient control disabled; Kindle native auto-brightness state restored."))
+    if restored and night_restored then
+        self:_notify(_("Voyage ambient control disabled; saved Kindle auto-brightness and KOReader night-mode states restored."))
+    elseif restored then
+        self:_notify(_("Kindle auto brightness was restored, but KOReader night mode could not be restored yet."))
     else
         self:_notify(_("Controller is off, but Kindle native auto brightness could not be restored. It will be retried on the next KOReader start."))
     end
-    return restored
+    return restored and night_restored
 end
 
 function AmbientCurve:toggle()
@@ -626,6 +730,7 @@ function AmbientCurve:ramp()
 end
 
 function AmbientCurve:_applyMode(mode)
+    self:_applyNightModeForMode(mode)
     self:_startRamp(self:_levelForMode(mode))
 end
 
@@ -658,6 +763,14 @@ function AmbientCurve:poll()
                 self:_applyMode(candidate)
             end
         end
+    end
+
+    -- Keep KOReader night mode aligned with the current stable ambient band.
+    -- Hysteresis buffers retain self.mode, so they retain the corresponding night mode too.
+    if not self.auto_night_mode and self.saved_night_mode ~= nil then
+        self:_restoreSavedNightMode()
+    elseif self.mode ~= nil then
+        self:_applyNightModeForMode(self.mode)
     end
 
     self:_schedulePoll(POLL_INTERVAL)
@@ -826,6 +939,18 @@ function AmbientCurve:addToMainMenu(menu_items)
                 callback = function(touchmenu_instance)
                     self:toggle()
                     if touchmenu_instance then touchmenu_instance:updateItems() end
+                end,
+                keep_menu_open = true,
+            },
+            {
+                text_func = function()
+                    return T(_("Automatic KOReader night mode: %1"),
+                        self.auto_night_mode and _("on") or _("off"))
+                end,
+                checked_func = function() return self.auto_night_mode end,
+                help_text = _("Turn KOReader night mode on in near-dark conditions and off in indoor or bright outdoor conditions. The previous night-mode state is restored when this option or the controller is disabled."),
+                callback = function(touchmenu_instance)
+                    self:_setAutoNightMode(not self.auto_night_mode, touchmenu_instance)
                 end,
                 keep_menu_open = true,
             },
